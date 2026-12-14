@@ -1,77 +1,42 @@
-
 import json
 import urllib.request
-from urllib.parse import urlparse
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+import tldextract
+
+# Use the packaged Public Suffix List. No first-request network fetch.
+extract = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=())
+
+
+def age_unavailable(reason):
+    return dict(available=False, domain_age_days=None, is_new_domain=None, error=reason)
+
 
 def get_domain_age(url):
+    host = urlsplit(url if "://" in url else "//" + url).hostname
+    domain = extract(host or "").top_domain_under_public_suffix
+    if not domain:
+        return age_unavailable("no_registered_domain")
 
-    # Extract domain name
-    if "://" not in url:
-        url = "//" + url
-
-    hostname = urlparse(url).hostname
-
-    if hostname:
-        hostname = hostname.lower()
-
-        if hostname.startswith("www."):
-            hostname = hostname[4:]
-
-    if not hostname:
-        return {
-            "available": False,
-            "domain_age_days": None,
-            "is_new_domain": None
-        }
-
-    # Query RDAP for registration information
-    rdap_url = f"https://rdap.org/domain/{hostname}"
-
+    request = urllib.request.Request(
+        f"https://rdap.org/domain/{domain}", headers={"User-Agent": "PhishGuard/1.0"}
+    )
     try:
-        request = urllib.request.Request(
-            rdap_url,
-            headers={"User-Agent": "PhisGuard/1.0"}
-        )
-
-        with urllib.request.urlopen(
-            request, timeout=8
-        ) as response:
-            data = json.loads(response.read().decode())
-
-        # Find registration date
-        registration_date = None
-
+        with urllib.request.urlopen(request, timeout=3) as response:
+            data = json.loads(response.read(1_048_576))
         for event in data.get("events", []):
-            if event.get("eventAction") == "registration":
-                registration_date = event.get("eventDate")
-                break
-
-        if not registration_date:
-            return {
-                "available": False,
-                "domain_age_days": None,
-                "is_new_domain": None
-            }
-
-        # Calculate domain age
-        created = datetime.fromisoformat(
-            registration_date.replace("Z", "+00:00")
-        )
-
-        age = datetime.now(timezone.utc) - created
-        age_days = age.days
-
-        return {
-            "available": True,
-            "creation_date": registration_date,
-            "domain_age_days": age_days,
-            "is_new_domain": age_days < 180
-        }
-
-    except Exception:
-        return {
-            "available": False,
-            "domain_age_days": None,
-            "is_new_domain": None
-        }
+            if event.get("eventAction") != "registration":
+                continue
+            date = event["eventDate"]
+            created = datetime.fromisoformat(date.replace("Z", "+00:00"))
+            days = (datetime.now(timezone.utc) - created).days
+            if days < 0:
+                return age_unavailable("invalid_date")
+            return dict(available=True, domain=domain, creation_date=date,
+                        domain_age_days=days, is_new_domain=days < 180)
+        return age_unavailable("missing_registration")
+    except TimeoutError:
+        return age_unavailable("timeout")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return age_unavailable("rdap_unavailable")
