@@ -1,71 +1,61 @@
 (() => {
-console.log("Chrome:", typeof chrome);
-console.log("Runtime:", typeof chrome?.runtime);
-console.log("SendMessage:", typeof chrome?.runtime?.sendMessage);
+    if (window.__linkHoverDetectorInstalled) return;
+    window.__linkHoverDetectorInstalled = true;
+    let timer, tip, generation = 0;
+    const anchorOf = target => target instanceof Element ? target.closest("a[href]") : null;
 
-  // Prevent duplicate installation if the script is injected more than once.
-  if (window.__linkHoverDetectorInstalled) return;
-  window.__linkHoverDetectorInstalled = true;
-
-  let lastSentUrl = "";
-  let hoverTimer = null;
-
-  function getAnchor(target) {
-    if (!(target instanceof Element)) return null;
-    return target.closest("a[href]");
-  }
-
-  document.addEventListener("pointerover", (event) => {
-    const anchor = getAnchor(event.target);
-    if (!anchor) return;
-
-    // Ignore movement between child elements inside the same link.
-    const previousAnchor = getAnchor(event.relatedTarget);
-    if (previousAnchor === anchor) return;
-
-    let url;
-    try {
-      url = new URL(anchor.href, window.location.href);
-    } catch {
-      return;
+    function clear() {
+        generation++;
+        clearTimeout(timer);
+        tip?.remove();
+        tip = null;
     }
 
-    // Only process normal web links.
-    if (url.protocol !== "http:" && url.protocol !== "https:") return;
-    if (url.href === lastSentUrl) return;
-
-    clearTimeout(hoverTimer);
-    hoverTimer = setTimeout(() => {
-      lastSentUrl = url.href;
-
-      const linkInfo = {
-        type: "LINK_HOVER",
-        url: url.href,
-        text: (anchor.innerText || anchor.getAttribute("aria-label") || "").trim().slice(0, 200),
-        pageUrl: window.location.href
-      };
-
-     try {
-    chrome.runtime.sendMessage(linkInfo)
-        .then(() => {
-            console.log("Message sent successfully:", linkInfo.url);
-        })
-        .catch((error) => {
-            console.error("Message failed:", error);
-        });
-} catch (error) {
-    console.error("Extension context error:", error);
-}
-    }, 150);
-  }, true);
-
-  // Allow the same link to be detected again after the pointer leaves it.
-  document.addEventListener("pointerout", (event) => {
-    const oldAnchor = getAnchor(event.target);
-    const newAnchor = getAnchor(event.relatedTarget);
-    if (oldAnchor && oldAnchor !== newAnchor) {
-      clearTimeout(hoverTimer);
-      lastSentUrl = "";
+    function show(text, color = "#20324a") {
+        if (!tip) {
+            tip = document.createElement("div");
+            tip.style.cssText = "all:initial;position:fixed;bottom:18px;right:18px;z-index:2147483647;pointer-events:none";
+            const box = document.createElement("div");
+            box.style.cssText = "font:600 14px/1.5 system-ui;color:white;padding:12px 16px;border-radius:10px;max-width:min(370px,80vw);overflow-wrap:anywhere;box-shadow:0 4px 18px #0003";
+            tip.attachShadow({mode:"open"}).append(box);
+            document.documentElement.append(tip);
+        }
+        const box = tip.shadowRoot.firstChild;
+        box.textContent = "PhishGuard · " + text;
+        box.style.background = color;
     }
-  }, true);
+
+    document.addEventListener("pointerover", event => {
+        const anchor = anchorOf(event.target);
+        if (!event.isTrusted || !anchor || anchorOf(event.relatedTarget) === anchor) return;
+        clear();
+        const href = anchor.href;
+        if (typeof href !== "string" || !/^https?:\/\//i.test(href)) return;
+        const id = generation;
+        timer = setTimeout(async () => {
+            if (id !== generation || !anchor.isConnected || anchor.href !== href) return;
+            const host = new URL(href).hostname;
+            show("Checking " + host + "…");
+            try {
+                const reply = await chrome.runtime.sendMessage({ type: "LINK_HOVER", url: href });
+                if (id !== generation) return;
+                if (!anchor.isConnected || anchor.href !== href) return clear();
+                if (!reply?.ok) return show(reply?.error || "Scan unavailable");
+                const { risk_level: level, risk_score: score, partial } = reply.result;
+                const colors = { high: "#a72220", medium: "#934b07", low: "#09644d" };
+                show(host + " · " + (level === "unknown" ? "Unknown" : level + " risk") +
+                    " · " + score + "/100" + (partial ? " · partial" : "") +
+                    (reply.cached ? " · cached" : ""), colors[level]);
+            } catch {
+                if (id === generation) show("Extension unavailable. Reload the page.");
+            }
+        }, 400);
+    }, true);
+
+    document.addEventListener("pointerout", event => {
+        const anchor = anchorOf(event.target);
+        if (anchor && anchor !== anchorOf(event.relatedTarget)) clear();
+    }, true);
+    window.addEventListener("blur", clear);
+    window.addEventListener("pagehide", clear);
 })();

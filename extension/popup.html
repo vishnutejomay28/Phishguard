@@ -3,15 +3,15 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Phishing Detector</title>
+    <title>PhishGuard</title>
     <link rel="stylesheet" href="popup.css">
 </head>
 <body>
     <main class="container">
         <header class="header">
             <div>
-                <h1>Phishing Detector</h1>
-                <p class="subtitle">Website security analysis</p>
+                <h1>PhishGuard</h1>
+                <p class="subtitle">Website risk analysis</p>
             </div>
             <span id="statusBadge" class="badge neutral">Checking</span>
         </header>
@@ -32,6 +32,7 @@
             <p id="statusText" class="status-text">Waiting for analysis...</p>
         </section>
 
+        <dl id="checks"></dl>
         <section class="reasons-section">
             <h2>Reasons</h2>
             <ul id="reasonsList">
@@ -40,8 +41,8 @@
         </section>
 
         <p id="message" class="message" role="status"></p>
-        <button id="refreshButton" type="button">Analyze this page</button>
-        <footer>Powered by your local FastAPI server</footer>
+        <button id="refreshButton" type="button">Scan again</button>
+        <footer>Local FastAPI · Heuristic results only</footer>
     </main>
     <script src="popup.js"></script>
 </body>

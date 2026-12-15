@@ -177,3 +177,11 @@ footer {
     text-align: center;
     font-size: 10px;
 }
+#checks {display:grid;grid-template-columns:auto 1fr;gap:7px;font-size:12px;margin:15px 1px}
+#checks:empty {display:none}
+dt {color:#667085}
+dd {margin:0;text-align:right;overflow-wrap:anywhere}
+.url {font-weight:600;font-size:14px}
+.message {color:#475467}
+.message.error {color:#b42318}
+footer {color:#667085}

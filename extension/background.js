@@ -1,174 +1,104 @@
-// Phishing Detector — Manifest V3 background service worker.
-// Handles page navigation, hovered-link requests, local caching and popup messages.
+// Manifest V3 service worker. Only the worker talks to the local API.
+const BACKEND_URL = "http://127.0.0.1:8000/analyze";
+const inFlight = new Map();
+const cache = chrome.storage.session;
+const prefix = "scan:";
 
-const CACHE_DURATION = 10 * 60 * 1000;
-const BACKEND_URL = "http://localhost:8000/analyze";
-const LATEST_RESULT_KEY = "latestAnalysis";
-
-function getCacheKey(url) {
-    return "url_" + encodeURIComponent(url);
-}
-
-async function saveCachedResult(url, result) {
-    const cacheData = {
-        result: result,
-        expiry: Date.now() + CACHE_DURATION
-    };
-
-    await chrome.storage.local.set({
-        [getCacheKey(url)]: cacheData
-    });
-}
-
-async function getCachedResult(url) {
-    const key = getCacheKey(url);
-    const data = await chrome.storage.local.get(key);
-    const cached = data[key];
-
-    if (!cached) {
+function webURL(value) {
+    if (typeof value !== "string") return null;
+    try {
+        const url = new URL(value);
+        if (!["http:", "https:"].includes(url.protocol)) return null;
+        url.hash = "";
+        // Keep the userinfo signal without sending credentials.
+        if (url.username || url.password) {
+            url.username = "user";
+            url.password = "";
+        }
+        return url.href;
+    } catch {
         return null;
     }
-
-    if (Date.now() >= cached.expiry) {
-        await chrome.storage.local.remove(key);
-        return null;
-    }
-
-    return cached.result;
 }
 
-// Prevent simultaneous requests for the same uncached URL.
-const inFlightRequests = new Map();
+async function cacheKey(url) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(url));
+    return prefix + Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+}
 
-async function analyzeURL(url) {
-    const cached = await getCachedResult(url);
+async function saveResult(key, result) {
+    // Never store the echoed URL, query string or credentials.
+    const now = Date.now();
+    const entries = Object.entries(await cache.get(null))
+        .filter(([k]) => k.startsWith(prefix) && k !== key)
+        .sort((a, b) => b[1].expires - a[1].expires);
+    const expired = entries.filter(([, v], i) => i >= 99 || v.expires <= now);
+    if (expired.length) await cache.remove(expired.map(([k]) => k));
+    await cache.set({ [key]: { result, expires: now + (result.partial ? 30000 : 600000) } });
+}
 
-    if (cached !== null) {
-        console.log("Cache Hit:", url);
-        return cached;
+async function requestScan(url, force) {
+    const key = await cacheKey(url);
+    if (!force) {
+        const hit = (await cache.get(key))[key];
+        if (hit?.expires > Date.now()) return { result: hit.result, cached: true };
     }
-
-    if (inFlightRequests.has(url)) {
-        return inFlightRequests.get(url);
-    }
-
-    const requestPromise = (async () => {
-        console.log("Cache Miss. Calling FastAPI:", url);
-
-        const response = await fetch(BACKEND_URL, {
+    await cache.remove(key);
+    let response;
+    try {
+        response = await fetch(BACKEND_URL, {
             method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({ url: url })
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url }),
+            signal: AbortSignal.timeout(7000),
+            credentials: "omit",
+            redirect: "error"
         });
-
-        if (!response.ok) {
-            throw new Error(
-                `FastAPI request failed: ${response.status} ${response.statusText}`
-            );
-        }
-
-        const result = await response.json();
-        await saveCachedResult(url, result);
-        return result;
-    })();
-
-    inFlightRequests.set(url, requestPromise);
-
-    try {
-        return await requestPromise;
-    } finally {
-        inFlightRequests.delete(url);
-    }
-}
-
-async function saveLatestResult(url, result) {
-    await chrome.storage.local.set({
-        [LATEST_RESULT_KEY]: {
-            url: url,
-            result: result,
-            checkedAt: Date.now()
-        }
-    });
-}
-
-function isWebURL(url) {
-    return typeof url === "string" &&
-        (url.startsWith("http://") || url.startsWith("https://"));
-}
-
-async function handleNavigation(details) {
-    if (details.frameId !== 0 || !isWebURL(details.url)) {
-        return;
-    }
-
-    const url = details.url;
-    console.log("Navigation detected:", url);
-
-    try {
-        const result = await analyzeURL(url);
-        await saveLatestResult(url, result);
-        console.log("Navigation analysis complete:", result);
     } catch (error) {
-        console.error("Navigation analysis failed:", url, error);
-        await chrome.storage.local.set({
-            [LATEST_RESULT_KEY]: {
-                url: url,
-                error: error.message,
-                checkedAt: Date.now()
-            }
-        });
+        throw new Error(error.name === "TimeoutError" ? "Scan timed out. Try again."
+            : "Cannot reach FastAPI. Run start.cmd and try again.");
+    }
+    if (response.status === 422) throw new Error("This URL is unsupported by PhishGuard.");
+    if (!response.ok) throw new Error("Scan failed (HTTP " + response.status + ").");
+    const { risk_level, risk_score, reasons, partial, features } = await response.json();
+    if (!["low", "medium", "high", "unknown"].includes(risk_level) ||
+        !Number.isInteger(risk_score) || risk_score < 0 || risk_score > 100 ||
+        typeof partial !== "boolean" || !features?.dns || !features.tls || !features.domain_age ||
+        !Array.isArray(reasons) || !reasons.every(r => typeof r?.reason === "string" && Number.isFinite(r.points))) {
+        throw new Error("Unexpected response. Check which backend is running on port 8000.");
+    }
+    const result = { risk_level, risk_score, reasons, partial, features };
+    await saveResult(key, result).catch(() => {}); // A full cache must not hide a valid scan.
+    return { result, cached: false };
+}
+
+function analyzeURL(url, force = false) {
+    if (!inFlight.has(url)) {
+        inFlight.set(url, requestScan(url, force).finally(() => inFlight.delete(url)));
+    }
+    return inFlight.get(url);
+}
+
+function handleNavigation(details) {
+    const url = webURL(details.url);
+    if (details.frameId === 0 && url) {
+        // Open popups retry failed scans. Do not log browsing history.
+        return analyzeURL(url).catch(() => {});
     }
 }
 
-// Register listeners at top level so Chrome can restore them when the
-// Manifest V3 service worker wakes up.
 chrome.webNavigation.onCommitted.addListener(handleNavigation);
+chrome.webNavigation.onHistoryStateUpdated.addListener(handleNavigation);
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (!message || typeof message.type !== "string") {
+    if (!["GET_ANALYSIS", "ANALYZE_URL", "LINK_HOVER"].includes(message?.type)) return;
+    const url = webURL(message.url);
+    if (!url) {
+        sendResponse({ ok: false, error: "Open an HTTP or HTTPS page to scan it." });
         return;
     }
-
-    if (message.type === "ANALYZE_URL") {
-        const url = message.url;
-
-        if (!isWebURL(url)) {
-            sendResponse({ ok: false, error: "Only HTTP and HTTPS URLs can be analyzed." });
-            return;
-        }
-
-        analyzeURL(url)
-            .then(async result => {
-                await saveLatestResult(url, result);
-                sendResponse({ ok: true, url: url, result: result });
-            })
-            .catch(error => {
-                sendResponse({ ok: false, url: url, error: error.message });
-            });
-
-        return true; // Keep the message channel open for the async response.
-    }
-
-    if (message.type === "GET_ANALYSIS") {
-        const url = message.url;
-
-        if (!isWebURL(url)) {
-            sendResponse({ ok: false, error: "This page cannot be analyzed." });
-            return;
-        }
-
-        getCachedResult(url)
-            .then(result => {
-                sendResponse({ ok: true, url: url, result: result });
-            })
-            .catch(error => {
-                sendResponse({ ok: false, error: error.message });
-            });
-
-        return true;
-    }
+    analyzeURL(url, message.type === "ANALYZE_URL")
+        .then(data => sendResponse({ ok: true, ...data }))
+        .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
 });
-
-console.log("Phishing Detector service worker loaded.");

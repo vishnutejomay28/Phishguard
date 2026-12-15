@@ -1,173 +1,77 @@
-const siteUrl = document.getElementById("siteUrl");
-const statusBadge = document.getElementById("statusBadge");
-const scoreText = document.getElementById("scoreText");
-const scoreBar = document.getElementById("scoreBar");
-const statusText = document.getElementById("statusText");
-const reasonsList = document.getElementById("reasonsList");
-const message = document.getElementById("message");
-const refreshButton = document.getElementById("refreshButton");
+const byId = id => document.getElementById(id);
+const refresh = byId("refreshButton");
+const labels = {
+    high: ["High risk", "danger", "#b42318", "Avoid entering personal information."],
+    medium: ["Medium risk", "warning", "#b54708", "Verify the address before proceeding."],
+    low: ["Low risk", "safe", "#067647", "Few warning signs. Check the address before signing in."],
+    unknown: ["Unknown", "neutral", "#667085", "Insufficient evidence to classify this site."]
+};
 
-let currentURL = "";
-
-function sendMessage(data) {
-    return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage(data, response => {
-            if (chrome.runtime.lastError) {
-                reject(new Error(chrome.runtime.lastError.message));
-                return;
-            }
-            resolve(response);
-        });
-    });
+function status(label, type, description, score = null, color = "#667085") {
+    byId("statusBadge").textContent = label;
+    byId("statusBadge").className = "badge " + type;
+    byId("scoreText").textContent = (score ?? "--") + " / 100";
+    byId("scoreBar").style.width = (score ?? 0) + "%";
+    byId("scoreBar").style.background = color;
+    byId("statusText").textContent = description;
+    byId("checks").replaceChildren();
+    byId("reasonsList").replaceChildren();
 }
 
-function setBadge(text, type) {
-    statusBadge.textContent = text;
-    statusBadge.className = "badge " + type;
-}
-
-function showReasons(reasons) {
-    reasonsList.replaceChildren();
-
-    if (!Array.isArray(reasons) || reasons.length === 0) {
-        const item = document.createElement("li");
-        item.className = "muted";
-        item.textContent = "No reasons were provided by the backend.";
-        reasonsList.appendChild(item);
-        return;
-    }
-
-    for (const reason of reasons) {
-        const item = document.createElement("li");
-        item.textContent = typeof reason === "string"
-            ? reason
-            : JSON.stringify(reason);
-        reasonsList.appendChild(item);
-    }
+function append(parent, tag, text) {
+    const item = document.createElement(tag);
+    item.textContent = text;
+    byId(parent).appendChild(item);
 }
 
 function renderResult(result) {
-    if (!result || typeof result !== "object") {
-        setBadge("Not analyzed", "neutral");
-        scoreText.textContent = "-- / 100";
-        scoreBar.style.width = "0%";
-        scoreBar.style.background = "#98a2b3";
-        statusText.textContent = "No cached result is available.";
-        showReasons([]);
-        return;
+    const [title, type, color, description] = labels[result.risk_level];
+    status(title, type, description, result.risk_score, color);
+    const { domain_age: age, dns, tls } = result.features;
+    const unavailable = check => (check.error || "unavailable").replaceAll("_", " ");
+    for (const [name, value] of [
+        ["Registration age", age.available ? age.domain_age_days + " days" : unavailable(age)],
+        ["DNS", dns.available ? dns.addresses.length + " public IP(s)" : unavailable(dns)],
+        ["TLS", tls.valid ? tls.version + " · verified" : unavailable(tls)]
+    ]) {
+        append("checks", "dt", name);
+        append("checks", "dd", value);
     }
-
-    // Accept the expected risk_score field, with score as a fallback.
-    const rawScore = result.risk_score ?? result.score;
-    const score = Number(rawScore);
-    const hasScore = Number.isFinite(score);
-
-    if (hasScore) {
-        const boundedScore = Math.max(0, Math.min(100, score));
-        scoreText.textContent = `${boundedScore} / 100`;
-        scoreBar.style.width = `${boundedScore}%`;
-        scoreBar.style.background =
-            boundedScore >= 70 ? "#d92d20" :
-            boundedScore >= 40 ? "#dc6803" : "#039855";
-    } else {
-        scoreText.textContent = "Unavailable";
-        scoreBar.style.width = "0%";
-        scoreBar.style.background = "#98a2b3";
+    for (const item of result.reasons) {
+        append("reasonsList", "li", "+" + item.points + " · " + item.reason);
     }
-
-    const backendStatus = String(
-        result.status ?? result.verdict ?? result.label ?? ""
-    );
-    const normalized = backendStatus.toLowerCase();
-
-    if (normalized.includes("safe") || normalized.includes("benign")) {
-        setBadge("Safe", "safe");
-        statusText.textContent = backendStatus || "No threat indicated.";
-    } else if (
-        normalized.includes("suspicious") ||
-        normalized.includes("phish") ||
-        normalized.includes("malicious") ||
-        normalized.includes("danger")
-    ) {
-        setBadge("Suspicious", "danger");
-        statusText.textContent = backendStatus;
-    } else if (hasScore && score >= 70) {
-        setBadge("High risk", "danger");
-        statusText.textContent = backendStatus || "High risk score returned.";
-    } else if (hasScore && score >= 40) {
-        setBadge("Review", "warning");
-        statusText.textContent = backendStatus || "Review this website carefully.";
-    } else if (hasScore) {
-        setBadge("Low risk", "safe");
-        statusText.textContent = backendStatus || "Low risk score returned.";
-    } else {
-        setBadge("Analyzed", "neutral");
-        statusText.textContent = backendStatus || "Analysis received.";
-    }
-
-    const reasons = result.reasons ?? result.breakdown ?? result.details;
-    showReasons(reasons);
+    if (!result.reasons.length) append("reasonsList", "li", "No points from completed checks.");
 }
 
-async function getCurrentTabURL() {
-    const tabs = await chrome.tabs.query({
-        active: true,
-        currentWindow: true
-    });
-
-    return tabs[0]?.url || "";
-}
-
-async function loadAnalysis() {
+async function loadAnalysis(force) {
+    refresh.disabled = true;
+    const message = byId("message");
     message.textContent = "";
-    currentURL = await getCurrentTabURL();
-    siteUrl.textContent = currentURL || "This page URL is unavailable.";
-
-    if (!currentURL.startsWith("http://") &&
-        !currentURL.startsWith("https://")) {
-        renderResult(null);
-        message.textContent = "Chrome internal pages cannot be analyzed.";
-        refreshButton.disabled = true;
-        return;
-    }
-
-    refreshButton.disabled = false;
-    const response = await sendMessage({
-        type: "GET_ANALYSIS",
-        url: currentURL
-    });
-
-    if (!response?.ok) {
-        throw new Error(response?.error || "Could not retrieve analysis.");
-    }
-
-    renderResult(response.result);
-}
-
-refreshButton.addEventListener("click", async () => {
-    refreshButton.disabled = true;
-    message.textContent = "Analyzing page...";
-
+    message.className = "message";
+    status("Checking", "neutral", "Waiting for FastAPI…");
     try {
-        const response = await sendMessage({
-            type: "ANALYZE_URL",
-            url: currentURL
-        });
-
-        if (!response?.ok) {
-            throw new Error(response?.error || "Analysis failed.");
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!/^https?:\/\//i.test(tab?.url || "")) {
+            byId("siteUrl").textContent = "Unsupported tab";
+            status("Unavailable", "neutral", "Open an HTTP or HTTPS page to scan it.");
+            return;
         }
-
-        renderResult(response.result);
-        message.textContent = "Analysis updated.";
+        byId("siteUrl").textContent = new URL(tab.url).host;
+        const reply = await chrome.runtime.sendMessage({
+            type: force ? "ANALYZE_URL" : "GET_ANALYSIS", url: tab.url
+        });
+        if (!reply?.ok) throw new Error(reply?.error || "No response from the extension.");
+        renderResult(reply.result);
+        message.textContent = (reply.cached ? "Cached result" : "Fresh scan") +
+            (reply.result.partial ? " · Partial result. Some checks were unavailable." : " · All applicable checks completed.");
     } catch (error) {
+        status("Unavailable", "neutral", "No current score.");
+        message.className = "message error";
         message.textContent = error.message;
     } finally {
-        refreshButton.disabled = false;
+        refresh.disabled = false;
     }
-});
+}
 
-loadAnalysis().catch(error => {
-    renderResult(null);
-    message.textContent = error.message;
-});
+refresh.addEventListener("click", () => loadAnalysis(true));
+loadAnalysis(false);
