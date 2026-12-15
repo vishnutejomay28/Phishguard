@@ -78,6 +78,13 @@ def inspect_tls(target):
 
 
 async def network_features(parsed, host, literal):
+    # Reserved examples must not trigger RDAP, DNS or TLS requests.
+    if host.endswith((".invalid", ".test")):
+        return dict(domain_age=age_unavailable("reserved_domain"),
+                    dns=dict(available=False, error="reserved_domain"),
+                    tls=dict(available=False, error="http" if parsed.scheme == "http"
+                             else "reserved_domain"))
+
     async def age():
         if literal:
             return age_unavailable("ip_literal")

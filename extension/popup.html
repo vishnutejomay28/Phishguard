@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PhishGuard</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <main class="container">
+        <header class="header">
+            <div>
+                <h1>PhishGuard</h1>
+                <p class="subtitle">Website risk analysis</p>
+            </div>
+            <span id="statusBadge" class="badge neutral">Checking</span>
+        </header>
+
+        <section class="site">
+            <p class="section-label">CURRENT WEBSITE</p>
+            <p id="siteUrl" class="url">Loading current tab...</p>
+        </section>
+
+        <section class="score-card">
+            <div class="score-heading">
+                <span class="section-label">RISK SCORE</span>
+                <span id="scoreText" class="score-text">-- / 100</span>
+            </div>
+            <div class="progress-track">
+                <div id="scoreBar" class="progress-bar"></div>
+            </div>
+            <p id="statusText" class="status-text">Waiting for analysis...</p>
+        </section>
+
+        <dl id="checks"></dl>
+        <section class="reasons-section">
+            <h2>Reasons</h2>
+            <ul id="reasonsList">
+                <li class="muted">No analysis available yet.</li>
+            </ul>
+        </section>
+
+        <p id="message" class="message" role="status"></p>
+        <button id="refreshButton" type="button">Scan again</button>
+        <footer>Local FastAPI · Heuristic results only</footer>
+    </main>
+    <script src="popup.js"></script>
+</body>
+</html>

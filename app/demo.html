@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhishGuard · Link demo</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#f4f7fb;color:#132742;font:16px/1.55 system-ui,sans-serif}
+  main{margin:8vh auto;width:min(680px,92%)}
+  header{display:flex;align-items:center;gap:10px;font-weight:700}
+  svg{width:32px}
+  h1{font-size:clamp(28px,5vw,42px);letter-spacing:-.04em;line-height:1.12;margin:36px 0 12px}
+  p,small{color:#51647e}
+  section{margin:28px 0;background:white;border:1px solid #d9e1ee;border-radius:16px;overflow:hidden}
+  a{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:19px 22px;color:#164caa;text-decoration:none;flex-wrap:wrap}
+  a+a{border-top:1px solid #e6ebf4}
+  a:hover,a:focus{background:#edf4ff;text-decoration:underline}
+  strong{overflow-wrap:anywhere}
+  small{font-size:14px}
+</style>
+<main>
+  <header><svg viewBox="0 0 32 36" aria-hidden="true"><path fill="#175cd3" d="M16 1 31 7v10q0 11-15 18Q1 28 1 17V7Z"/><path stroke="white" stroke-width="3" fill="none" d="m9 17 5 5 9-10"/></svg>PhishGuard</header>
+  <h1>Check a link before you click</h1>
+  <p>With the Chrome extension enabled, hold your pointer over each link. Look for the score in the bottom right. Hover again to see the cached result.</p>
+  <section>
+    <a href="https://example.com/"><strong>example.com</strong><small>Live network checks</small></a>
+    <a href="https://sample.invalid/"><strong>sample.invalid</strong><small>Missing evidence</small></a>
+    <a href="http://127.0.0.1:8000/demo"><strong>127.0.0.1</strong><small>IP address over HTTP</small></a>
+    <a href="https://paypal-login.example.invalid/"><strong>paypal-login.example.invalid</strong><small>Brand imitation</small></a>
+  </section>
+  <p>Open the PhishGuard popup to inspect this page’s score. Select <b>Scan again</b> to repeat the request.</p>
+  <small>These links are for hovering only. The two .invalid names are reserved examples. Only example.com needs internet access for a full result.</small>
+</main>
+<script>document.querySelector("section").addEventListener("click", event => event.preventDefault());</script>
+</html>

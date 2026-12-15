@@ -1,7 +1,10 @@
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import idna
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
 from app import url_features as urls
@@ -9,6 +12,12 @@ from app.network_features import network_features
 from app.scoring import score
 
 app = FastAPI(title="PhishGuard Backend")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"chrome-extension://[a-p]{32}",
+    allow_methods=["POST"],
+    allow_headers=["Content-Type"],
+)
 
 
 class URLRequest(BaseModel):
@@ -35,6 +44,11 @@ class URLRequest(BaseModel):
 @app.get("/")
 def home():
     return {"message": "PhishGuard Backend is running!"}
+
+
+@app.get("/demo", include_in_schema=False)
+def demo_page():
+    return FileResponse(Path(__file__).with_name("demo.html"))
 
 
 @app.post("/analyze")
